@@ -44,6 +44,10 @@ Run Express behind a TLS-terminating reverse proxy for `https://neutron.nxlabtw.
 
 Production access: `https://neutron.nxlabtw.com`
 
+### NXLabTW homepage onion on the same service
+
+The same Node service and Tor process can also host a **separate** onion address that reverse-proxies `https://nxlabtw.com`. The existing Neutron HTTPS and chat onion keep their current routes. Set `NEUTRON_WEBSITE_ONION_UPSTREAM`, `NEUTRON_WEBSITE_ONION_HOSTNAME` and `NEUTRON_WEBSITE_ONION_SECRET_KEY` in the existing service; see [主站 Onion 設定與 ENV](docs/WEBSITE-ONION.md). No second Render service, public port, domain binding or persistent disk is required. `/api/website-onion` reports the additional service independently. Website proxying stays disabled until configured.
+
 ### Onion access on the same Render Web Service
 
 The existing Node Web Service can install Tor during its build. `node server.js` starts Express first, then manages one Tor child process. It does not create a second Render service, background worker, relay node, or public SOCKS proxy. HTTP continues to work while Tor connects or restarts. Tor uses additional memory and bandwidth within the same instance.

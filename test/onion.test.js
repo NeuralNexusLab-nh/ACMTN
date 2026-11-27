@@ -97,3 +97,28 @@ test("real Tor refuses to advertise an imported key with a mismatched hostname",
     assert.deepEqual(onion.getStatus(), { enabled: true, state: "identity_mismatch", url: null });
   } finally { await onion.stop(); }
 });
+
+test("one Tor process registers independent chat and website identities", { skip: !process.env.TOR_TEST_BINARY, timeout: 20000 }, async () => {
+  const primary = keyFixture(), website = keyFixture();
+  const onion = startOnion({ secretKey: primary.secretKey, hostname: primary.identity.hostname, port: 3000, torBinary: process.env.TOR_TEST_BINARY, offline: true,
+    additionalServices: [{ name: "website", secretKey: website.secretKey, hostname: website.identity.hostname, port: 3001 }] });
+  try {
+    const deadline = Date.now() + 15000;
+    while (onion.getAdditionalStatus("website").state !== "connecting" && Date.now() < deadline) await delay(100);
+    assert.equal(onion.getStatus().state, "connecting");
+    assert.equal(onion.getAdditionalStatus("website").state, "connecting");
+    assert.ok(!JSON.stringify(onion.getAdditionalStatus("website")).includes(website.secretKey));
+  } finally { await onion.stop(); }
+});
+
+test("an invalid or duplicate website identity does not disable the existing chat identity", { skip: !process.env.TOR_TEST_BINARY, timeout: 20000 }, async () => {
+  const primary = keyFixture();
+  const onion = startOnion({ secretKey: primary.secretKey, hostname: primary.identity.hostname, port: 3000, torBinary: process.env.TOR_TEST_BINARY, offline: true,
+    additionalServices: [{ name: "website", secretKey: primary.secretKey, hostname: primary.identity.hostname, port: 3001 }] });
+  try {
+    const deadline = Date.now() + 15000;
+    while (onion.getStatus().state !== "connecting" && Date.now() < deadline) await delay(100);
+    assert.equal(onion.getStatus().state, "connecting");
+    assert.equal(onion.getAdditionalStatus("website").state, "invalid_key");
+  } finally { await onion.stop(); }
+});
