@@ -100,7 +100,7 @@ function createApp({ messageTtlMs = 15000, authTtlMs = 600000, handshakeTtlMs = 
   app.post("/api/auth/login/start", (request, response) => {
     const { hash, request: opaqueRequest } = request.body || {}; const record = isValidRoomHash(hash) ? opaqueRecords.get(roomKey(hash)) : null;
     if (!record || record.expiresAt <= Date.now() || !isEncoded(opaqueRequest, 1, 4096)) return response.status(401).json({ error: "authentication_failed" });
-    try { record.expiresAt = Date.now() + opaqueRecordTtlMs; const handler = new HandleLogin(opaqueSetup); const opaqueResponse = handler.start(record.passwordFile, Buffer.from(hash), fromBase64Url(opaqueRequest)); const nonce = randomToken(); loginStates.set(nonce, { key: roomKey(hash), serialized: Buffer.from(handler.serialize()), expiresAt: Date.now() + handshakeTtlMs }); handler.free(); safeLog("auth", { action: "OPAQUE login started", algorithm: "OPAQUE", recordTtlMs: opaqueRecordTtlMs }); return response.json({ nonce, response: toBase64Url(opaqueResponse) }); } catch { return response.status(401).json({ error: "authentication_failed" }); }
+    try { record.expiresAt = Math.max(record.expiresAt, Date.now() + opaqueRecordTtlMs); const handler = new HandleLogin(opaqueSetup); const opaqueResponse = handler.start(record.passwordFile, Buffer.from(hash), fromBase64Url(opaqueRequest)); const nonce = randomToken(); loginStates.set(nonce, { key: roomKey(hash), serialized: Buffer.from(handler.serialize()), expiresAt: Date.now() + handshakeTtlMs }); handler.free(); safeLog("auth", { action: "OPAQUE login started", algorithm: "OPAQUE", recordTtlMs: opaqueRecordTtlMs }); return response.json({ nonce, response: toBase64Url(opaqueResponse) }); } catch { return response.status(401).json({ error: "authentication_failed" }); }
   });
   app.post("/api/auth/login/finish", (request, response) => {
     const { nonce, final } = request.body || {}; const state = loginStates.get(nonce); if (!state || !isEncoded(final, 1, 4096)) return response.status(401).json({ error: "authentication_expired" });
@@ -117,7 +117,21 @@ function createApp({ messageTtlMs = 15000, authTtlMs = 600000, handshakeTtlMs = 
   app.post("/api/message", (request, response) => {
     const { hash, sessionId, proof, messageHash, clientPublicKey, nonce, ciphertext } = request.body || {}; const session = sessions.get(sessionId); const preparation = preparations.get(messageHash);
     if (!isValidRoomHash(hash) || !preparation || !session || session.roomKey !== preparation.roomKey || preparation.roomKey !== roomKey(hash) || !isEncoded(clientPublicKey, P256_PUBLIC_KEY_LENGTH, P256_PUBLIC_KEY_LENGTH) || !isEncoded(nonce, 16, 32) || !isEncoded(ciphertext, 17, MAX_CIPHERTEXT) || !verifyProof(session, "upload", hash, messageHash, clientPublicKey, proof)) return response.status(401).json({ error: "authentication_required" });
-    try { const body = JSON.parse(decryptEnvelope(preparation.privateKey, fromBase64Url(clientPublicKey), messageHash, preparation.createdAt, "upload", nonce, ciphertext).toString("utf8")); if (!body || body.v !== 2 || body.messageHash !== messageHash || body.createdAt !== preparation.createdAt || !validContent(body.content)) throw new Error(); const active = (rooms.get(preparation.roomKey) || []).filter((item) => item.expiresAt > Date.now()); active.push({ v: 2, messageHash, createdAt: preparation.createdAt, content: body.content, expiresAt: Date.now() + messageTtlMs }); rooms.set(preparation.roomKey, active); preparations.delete(messageHash); const record = opaqueRecords.get(preparation.roomKey); if (record) record.expiresAt = Date.now() + opaqueRecordTtlMs; safeLog("storage", { action: "Stored outermost AES ciphertext and three nonces", storage: "RAM only", ttlMs: messageTtlMs, plaintext: "never received" }); return response.status(202).json({ accepted: true }); } catch { return response.status(400).json({ error: "invalid_envelope" }); }
+    try {
+      const body = JSON.parse(decryptEnvelope(preparation.privateKey, fromBase64Url(clientPublicKey), messageHash, preparation.createdAt, "upload", nonce, ciphertext).toString("utf8"));
+      if (!body || body.v !== 2 || body.messageHash !== messageHash || body.createdAt !== preparation.createdAt || !validContent(body.content)) throw new Error();
+      if (body.ttlSeconds !== undefined && (!Number.isInteger(body.ttlSeconds) || body.ttlSeconds < 1 || body.ttlSeconds > 86400)) return response.status(400).json({ error: "invalid_ttl_seconds" });
+      const ttlMs = body.ttlSeconds === undefined ? messageTtlMs : body.ttlSeconds * 1000;
+      const now = Date.now(), expiresAt = now + ttlMs;
+      const active = (rooms.get(preparation.roomKey) || []).filter(item => item.expiresAt > now);
+      active.push({ v: 2, messageHash, createdAt: preparation.createdAt, content: body.content, expiresAt });
+      rooms.set(preparation.roomKey, active);
+      preparations.delete(messageHash);
+      const record = opaqueRecords.get(preparation.roomKey);
+      if (record) record.expiresAt = Math.max(record.expiresAt, now + opaqueRecordTtlMs, expiresAt);
+      safeLog("storage", { action: "Stored outermost AES ciphertext and three nonces", storage: "RAM only", ttlMs, plaintext: "never received" });
+      return response.status(202).json({ accepted: true });
+    } catch { return response.status(400).json({ error: "invalid_envelope" }); }
   });
   app.post("/api/message/claim", (request, response) => {
     const { hash, sessionId, proof, messageHash, clientPublicKey } = request.body || {}; const session = sessions.get(sessionId); if (!isValidRoomHash(hash) || !session || session.roomKey !== roomKey(hash) || !isEncoded(messageHash, 43, 43) || !isEncoded(clientPublicKey, P256_PUBLIC_KEY_LENGTH, P256_PUBLIC_KEY_LENGTH) || !verifyProof(session, "download", hash, messageHash, clientPublicKey, proof)) return response.status(401).json({ error: "authentication_required" });

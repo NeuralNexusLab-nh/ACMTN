@@ -15,6 +15,54 @@ function transportKey(privateKey, remotePublicKey, messageHash, createdAt, purpo
 function encryptTransport(remotePublicKey, messageHash, createdAt, purpose, payload) { const ecdh = crypto.createECDH("prime256v1"); const clientPublicKey = ecdh.generateKeys(); const nonce = crypto.randomBytes(12); const cipher = crypto.createCipheriv("aes-256-gcm", transportKey(ecdh.getPrivateKey(), remotePublicKey, messageHash, createdAt, purpose), nonce); return { clientPublicKey: b64(clientPublicKey), nonce: b64(nonce), ciphertext: b64(Buffer.concat([cipher.update(JSON.stringify(payload)), cipher.final(), cipher.getAuthTag()])) }; }
 function decryptTransport(privateKey, remotePublicKey, messageHash, createdAt, purpose, nonce, ciphertext) { const packed = from(ciphertext), decipher = crypto.createDecipheriv("aes-256-gcm", transportKey(privateKey, remotePublicKey, messageHash, createdAt, purpose), from(nonce)); decipher.setAuthTag(packed.subarray(-16)); return JSON.parse(Buffer.concat([decipher.update(packed.subarray(0, -16)), decipher.final()]).toString("utf8")); }
 
+async function uploadWithTtl(origin, session, ttlSeconds) {
+  const prepared = await (await post(origin, "/api/message/prepare", { hash: validHash, sessionId: session.sessionId, proof: proof(session.key, "prepare", validHash) })).json();
+  const content = { nonces: Array.from({ length: 3 }, () => b64(crypto.randomBytes(12))), ciphertext: b64(crypto.randomBytes(32)) };
+  const outer = encryptTransport(from(prepared.publicKey), prepared.messageHash, prepared.createdAt, "upload", { v: 2, messageHash: prepared.messageHash, createdAt: prepared.createdAt, content, ...(ttlSeconds === undefined ? {} : { ttlSeconds }) });
+  const response = await post(origin, "/api/message", { hash: validHash, sessionId: session.sessionId, proof: proof(session.key, "upload", validHash, prepared.messageHash, outer.clientPublicKey), messageHash: prepared.messageHash, ...outer });
+  return { response, messageHash: prepared.messageHash };
+}
+
+test("TTL defaults to 15 seconds, accepts 1–86400 integer seconds and expires at receipt time", async t => withServer({}, async (origin, service) => {
+  const session = await authenticate(origin, validHash, "TTL-test-PIN");
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  try {
+    const short = await uploadWithTtl(origin, session, 1);
+    const standard = await uploadWithTtl(origin, session);
+    const longest = await uploadWithTtl(origin, session, 86400);
+    assert.equal(short.response.status, 202); assert.equal(standard.response.status, 202); assert.equal(longest.response.status, 202);
+    const entries = [...service.rooms.values()].flat();
+    assert.equal(entries.find(item => item.messageHash === short.messageHash).expiresAt, now + 1000);
+    assert.equal(entries.find(item => item.messageHash === standard.messageHash).expiresAt, now + 15000);
+    assert.equal(entries.find(item => item.messageHash === longest.messageHash).expiresAt, now + 86400000);
+    t.mock.timers.setTime(now + 1000);
+    let listed = await (await fetch(origin + "/api/room?hash=" + validHash)).json();
+    assert.equal(listed.messages.length, 2);
+    t.mock.timers.setTime(now + 7200000);
+    const renewed = await loginAgain(origin, validHash, "TTL-test-PIN");
+    assert.ok([...service.opaqueRecords.values()][0].expiresAt >= now + 86400000, "login must not shorten the record below the active message lifetime");
+    listed = await (await fetch(origin + "/api/room?hash=" + validHash)).json();
+    assert.deepEqual(listed.messages.map(item => item.messageHash), [longest.messageHash]);
+    const recipient = crypto.createECDH("prime256v1"), clientPublicKey = b64(recipient.generateKeys());
+    const claim = messageHash => post(origin, "/api/message/claim", { hash: validHash, sessionId: renewed.sessionId, messageHash, clientPublicKey, proof: proof(renewed.key, "download", validHash, messageHash, clientPublicKey) });
+    assert.equal((await claim(short.messageHash)).status, 404);
+    assert.equal((await claim(longest.messageHash)).status, 200);
+    t.mock.timers.setTime(now + 86400000);
+    assert.deepEqual((await (await fetch(origin + "/api/room?hash=" + validHash)).json()).messages, []);
+  } finally { t.mock.timers.reset(); }
+}));
+
+test("server rejects invalid TTL even inside an otherwise authenticated encrypted upload", async () => withServer({}, async (origin, service) => {
+  const session = await authenticate(origin, validHash, "TTL-test-PIN");
+  for (const value of [null, "15", 0, -1, 1.5, 86401]) {
+    const { response } = await uploadWithTtl(origin, session, value);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "invalid_ttl_seconds" });
+  }
+  assert.equal(service.rooms.size, 0);
+}));
+
 test("an unreadable OPAQUE setup value does not prevent startup", async () => withServer({ opaqueSetupValue: crypto.randomBytes(64).toString("base64url") }, async origin => { assert.equal((await fetch(`${origin}/`)).status, 200); }));
 test("OPAQUE proves a PIN without POSTing it and grants a short RAM session", async () => withServer({}, async origin => { const session = await authenticate(origin, validHash, "correct horse battery staple"); assert.match(session.sessionId, /^[A-Za-z0-9_-]+$/); const prepared = await post(origin, "/api/message/prepare", { hash: validHash, sessionId: session.sessionId, proof: proof(session.key, "prepare", validHash) }); assert.equal(prepared.status, 200); const body = await prepared.json(); assert.match(body.messageHash, /^[A-Za-z0-9_-]{43}$/); assert.match(body.publicKey, /^[A-Za-z0-9_-]{87}$/); assert.match(body.proof, /^[A-Za-z0-9_-]{43}$/); }));
 test("an expired session can reauthenticate while the RAM-only OPAQUE record remains active", async () => withServer({ authTtlMs: 1000, opaqueRecordTtlMs: 30000, cleanupIntervalMs: 10 }, async origin => { const expired = await authenticate(origin, validHash, "PIN"); await new Promise(resolve => setTimeout(resolve, 1150)); const rejected = await post(origin, "/api/message/prepare", { hash: validHash, sessionId: expired.sessionId, proof: proof(expired.key, "prepare", validHash) }); assert.equal(rejected.status, 401); const renewed = await loginAgain(origin, validHash, "PIN"); const prepared = await post(origin, "/api/message/prepare", { hash: validHash, sessionId: renewed.sessionId, proof: proof(renewed.key, "prepare", validHash) }); assert.equal(prepared.status, 200); }));

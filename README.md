@@ -12,11 +12,13 @@ The PIN never appears in an HTTP request body, URL, server log, or persistent st
 2. Before sending, an authenticated client requests a random 256-bit `messageHash`, timestamp, and one-time P-256 ECDH server public key. The server binds that exact key to the authenticated OPAQUE session with an HMAC-SHA-256 proof.
 3. The browser verifies that proof. It derives three independent AES-256-GCM keys with HKDF-SHA-256 from its local PIN root, `messageHash`, and timestamp, then encrypts the JSON payload three times.
 4. The browser generates an ephemeral P-256 ECDH key pair, derives an upload key with P-256 ECDH + HKDF-SHA-256, and AES-256-GCM-encrypts the triple ciphertext for transport. An OPAQUE-session HMAC authorizes this exact upload request.
-5. The server unwraps only the P-256 transport layer, validates the ciphertext shape, and keeps only the outermost AES ciphertext plus the three AES nonces in RAM for 15 seconds. It never receives the message plaintext or any AES content key.
+5. The server unwraps only the P-256 transport layer, validates the ciphertext shape, and keeps only the outermost AES ciphertext plus the three AES nonces in RAM for a sender-selected TTL (15 seconds by default, 1–86,400 whole seconds). It never receives the message plaintext or any AES content key.
 6. Clients poll descriptors every two seconds. For an unseen `messageHash`, a client generates a fresh P-256 ECDH key pair and proves its OPAQUE session for that exact public key.
 7. The server verifies the proof, encrypts the outermost ciphertext and three nonces to the fresh public key, and returns it with an HMAC-bound one-time P-256 public key. The browser verifies, unwraps that transport layer, decrypts AES layers 3 → 2 → 1, renders the message, and discards the one-time private key.
 
 Only a client with the PIN can establish an OPAQUE session and derive the three content keys. The room lookup hash is double-hashed before it becomes a RAM-map key. Message descriptors expose no message ciphertext; a hash alone cannot authorize a claim.
+
+The TTL input sits to the left of the room message box. It starts at 15 seconds on every page open and is never persisted. `sendMessage(room, payload, { ttlSeconds: 60 })` selects a TTL for a single message; the authenticated upload envelope carries this field. The server measures it from acceptance. The RAM credential record remains valid at least through the last active message expiry, so later PIN logins can retrieve longer-lived messages. A service restart still loses all RAM state; TTL does not erase copies already received by clients.
 
 ## Security boundaries
 

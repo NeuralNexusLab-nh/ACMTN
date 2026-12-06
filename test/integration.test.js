@@ -77,6 +77,8 @@ test("exported client routes API calls to its own service and exchanges triple-e
     assert.equal(received.app, data.app);
     assert.equal(received.messageHash, hash);
     assert.equal(received.timestampUtc, descriptors.messages[0].createdAt);
+    await client.sendMessage(sender, data, { ttlSeconds: 86400 });
+    for (const ttlSeconds of [0, -1, 86401, 1.5, "15", null]) await assert.rejects(client.sendMessage(sender, data, { ttlSeconds }), /invalid_ttl_seconds/);
     receiver.sessionKey = new Uint8Array(32);
     await assert.rejects(client.claimMessage(receiver, descriptors.messages[0]), /session_expired/);
 }));

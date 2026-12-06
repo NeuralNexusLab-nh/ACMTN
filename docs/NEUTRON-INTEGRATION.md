@@ -128,7 +128,7 @@ sequenceDiagram
     A->>A: 驗證公鑰；JSON 經 AES-GCM 加密三層
     A->>A: 再以 P-256 ECDH 衍生 AES-GCM 傳輸封套
     A->>N: upload：封套、A 的臨時公鑰、HMAC
-    N->>N: 解開傳輸封套，只存三層密文與 nonces 15 秒
+    N->>N: 解開傳輸封套，只存三層密文與 nonces，依發送者 TTL 到期
     N-->>A: 202 accepted
     loop 每約 2 秒
         B->>N: GET /api/room?hash=roomHash
@@ -138,7 +138,7 @@ sequenceDiagram
     B->>N: claim：messageHash、公鑰、sessionId、HMAC
     N-->>B: 用 B 公鑰衍生的封套、伺服器臨時公鑰、HMAC
     B->>B: 驗證、解封套、依 3→2→1 解密、處理 JSON
-    N->>N: 15 秒後訊息不再可取；定時清除過期項目
+    N->>N: TTL 到期後訊息不再可取；定時清除過期項目
 ```
 
 公鑰只是用於 ECDH 協商，並非直接拿來加密任意長度訊息。內容加密金鑰、PIN 和 rootKey 都不會送出。伺服器能解開傳輸封套，但看不到裡面的應用 JSON 明文。
@@ -168,7 +168,7 @@ sequenceDiagram
 | 開始登入 | `/api/auth/login/start`：`{hash, request}`，request 是 `Login.start(pin)` | 200 `{nonce, response}` |
 | 完成登入 | `/api/auth/login/finish`：`{nonce, final}`，final 是 `Login.finish(pin, decodedResponse)` | 200 `{sessionId, expiresInMs}` |
 
-用 `Login.getSessionKey()` 在本地取得 HMAC 所用的 sessionKey。不要傳送它。每個客戶端的 session 都不同。預設 session 10 分鐘；本地到期前約 10 秒重新登入。credential 已過期或伺服器重啟時，需重新執行註冊／登入，而不只是重送舊 session。握手狀態預設 30 秒；credential 預設閒置 1 小時後到期，登入和上傳會延長它。
+用 `Login.getSessionKey()` 在本地取得 HMAC 所用的 sessionKey。不要傳送它。每個客戶端的 session 都不同。預設 session 10 分鐘；本地到期前約 10 秒重新登入。credential 已過期或伺服器重啟時，需重新執行註冊／登入，而不只是重送舊 session。握手狀態預設 30 秒；credential 預設閒置 1 小時後到期，登入和上傳會延長它；若仍有長 TTL 訊息，credential 至少保留至最後一則訊息到期，後續登入不會縮短此期限。
 
 ## 發送與接收 API
 
@@ -201,7 +201,7 @@ HMAC(sessionKey, "server-upload-key\n" + hash + "\n" + messageHash + "\n" + crea
 傳輸金鑰是 `HKDF-SHA256(sharedSecret, salt, UTF8("neutron/v2/upload"), 32 bytes)`，salt 同前。用新的 12-byte nonce 做 AES-256-GCM（128-bit tag、無 AAD），加密以下 JSON：
 
 ```js
-{ v: 2, messageHash, createdAt, content }
+{ v: 2, messageHash, createdAt, content, ttlSeconds: 15 }
 ```
 
 `POST /api/message`：
@@ -251,7 +251,7 @@ claim 不會消耗訊息，多個持有 PIN 的裝置都可以領取。同一 PI
 
 傳輸 ciphertext 字串上限 32,768 個 Base64URL 字元；內層 content.ciphertext 也有同樣上限。多層 JSON、tag 和編碼有額外成本，不能把 32 KB 當作可用明文容量；建議每個應用 JSON 先限制在 8 KB UTF-8 以內。此服務未提供大型檔案、自動分片或重新組裝。
 
-訊息預設存 RAM 15 秒，到期後讀取會排除它；定時清理每約 1 秒刪除過期項目。這不是安全覆寫保證，也不代表所有認證狀態僅存 15 秒。無歷史補抓、送達保證或排序保證；有需要可依 createdAt 排序並用應用層序號處理同時發送。
+訊息預設存 RAM 15 秒，可透過 `sendMessage(room, payload, { ttlSeconds: 60 })` 選擇 1–86,400 的整數秒；`ttlSeconds` 放在上傳的加密傳輸封套內，後端從成功接收時起算。舊客戶端省略欄位則使用 15 秒；無效值回 400 `invalid_ttl_seconds`。頁面輸入欄位不保存設定，每次開啟與重新整理預設 15 秒。到期後讀取會排除它；定時清理每約 1 秒刪除過期項目。這不是安全覆寫保證，也不代表所有認證狀態僅存 15 秒。無歷史補抓、送達保證或排序保證；有需要可依 createdAt 排序並用應用層序號處理同時發送。
 
 目前設計是單實例 RAM；多實例之間不共享房間、credential 或 session。部署多副本、輪替實例或 cold start 會影響通訊。Render 免費服務也可能休眠；不要把它當作即時或持久的基礎設施。
 
