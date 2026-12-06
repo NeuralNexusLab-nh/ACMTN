@@ -23,44 +23,26 @@ async function uploadWithTtl(origin, session, ttlSeconds) {
   return { response, messageHash: prepared.messageHash };
 }
 
-test("TTL defaults to 15 seconds, accepts 1–86400 integer seconds and expires at receipt time", async t => withServer({}, async (origin, service) => {
+test("server fixes all message retention at 30 seconds regardless of client TTL fields", async t => withServer({}, async (origin, service) => {
   const session = await authenticate(origin, validHash, "TTL-test-PIN");
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   try {
-    const short = await uploadWithTtl(origin, session, 1);
-    const standard = await uploadWithTtl(origin, session);
-    const longest = await uploadWithTtl(origin, session, 86400);
-    assert.equal(short.response.status, 202); assert.equal(standard.response.status, 202); assert.equal(longest.response.status, 202);
+    for (const requestedTtl of [undefined, 1, 86400, 86401, null, "custom"]) {
+      const uploaded = await uploadWithTtl(origin, session, requestedTtl);
+      assert.equal(uploaded.response.status, 202);
+    }
     const entries = [...service.rooms.values()].flat();
-    assert.equal(entries.find(item => item.messageHash === short.messageHash).expiresAt, now + 1000);
-    assert.equal(entries.find(item => item.messageHash === standard.messageHash).expiresAt, now + 15000);
-    assert.equal(entries.find(item => item.messageHash === longest.messageHash).expiresAt, now + 86400000);
-    t.mock.timers.setTime(now + 1000);
-    let listed = await (await fetch(origin + "/api/room?hash=" + validHash)).json();
-    assert.equal(listed.messages.length, 2);
-    t.mock.timers.setTime(now + 7200000);
-    const renewed = await loginAgain(origin, validHash, "TTL-test-PIN");
-    assert.ok([...service.opaqueRecords.values()][0].expiresAt >= now + 86400000, "login must not shorten the record below the active message lifetime");
-    listed = await (await fetch(origin + "/api/room?hash=" + validHash)).json();
-    assert.deepEqual(listed.messages.map(item => item.messageHash), [longest.messageHash]);
-    const recipient = crypto.createECDH("prime256v1"), clientPublicKey = b64(recipient.generateKeys());
-    const claim = messageHash => post(origin, "/api/message/claim", { hash: validHash, sessionId: renewed.sessionId, messageHash, clientPublicKey, proof: proof(renewed.key, "download", validHash, messageHash, clientPublicKey) });
-    assert.equal((await claim(short.messageHash)).status, 404);
-    assert.equal((await claim(longest.messageHash)).status, 200);
-    t.mock.timers.setTime(now + 86400000);
+    assert.equal(entries.length, 6);
+    assert.ok(entries.every(item => item.expiresAt === now + 30000));
+    t.mock.timers.setTime(now + 29999);
+    assert.equal((await (await fetch(origin + "/api/room?hash=" + validHash)).json()).messages.length, 6);
+    t.mock.timers.setTime(now + 30000);
     assert.deepEqual((await (await fetch(origin + "/api/room?hash=" + validHash)).json()).messages, []);
+    const recipient = crypto.createECDH("prime256v1"), clientPublicKey = b64(recipient.generateKeys()), messageHash = entries[0].messageHash;
+    const claim = await post(origin, "/api/message/claim", { hash: validHash, sessionId: session.sessionId, messageHash, clientPublicKey, proof: proof(session.key, "download", validHash, messageHash, clientPublicKey) });
+    assert.equal(claim.status, 404);
   } finally { t.mock.timers.reset(); }
-}));
-
-test("server rejects invalid TTL even inside an otherwise authenticated encrypted upload", async () => withServer({}, async (origin, service) => {
-  const session = await authenticate(origin, validHash, "TTL-test-PIN");
-  for (const value of [null, "15", 0, -1, 1.5, 86401]) {
-    const { response } = await uploadWithTtl(origin, session, value);
-    assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: "invalid_ttl_seconds" });
-  }
-  assert.equal(service.rooms.size, 0);
 }));
 
 test("an unreadable OPAQUE setup value does not prevent startup", async () => withServer({ opaqueSetupValue: crypto.randomBytes(64).toString("base64url") }, async origin => { assert.equal((await fetch(`${origin}/`)).status, 200); }));

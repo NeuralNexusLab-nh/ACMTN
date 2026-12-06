@@ -54,7 +54,7 @@ function verifyProof(session, purpose, hash, messageHash, publicKey, proof) {
 }
 function validContent(content) { return content && Array.isArray(content.nonces) && content.nonces.length === 3 && content.nonces.every((nonce) => isEncoded(nonce, 16, 32)) && isEncoded(content.ciphertext, 17, MAX_CIPHERTEXT); }
 
-function createApp({ messageTtlMs = 15000, authTtlMs = 600000, handshakeTtlMs = 30000, opaqueRecordTtlMs = 3600000, cleanupIntervalMs = 1000, opaqueSetupValue, getWebsiteOnionStatus = () => ({ enabled: false, state: "disabled", url: null }), getOnionStatus = () => ({ enabled: false, state: "disabled", url: null }) } = {}) {
+function createApp({ authTtlMs = 600000, handshakeTtlMs = 30000, opaqueRecordTtlMs = 3600000, cleanupIntervalMs = 1000, opaqueSetupValue, getWebsiteOnionStatus = () => ({ enabled: false, state: "disabled", url: null }), getOnionStatus = () => ({ enabled: false, state: "disabled", url: null }) } = {}) {
   const app = express(); const rooms = new Map(); const opaqueRecords = new Map(); const registrationStates = new Map(); const loginStates = new Map(); const sessions = new Map(); const preparations = new Map();
   const opaqueSetup = opaqueSetupFromEnvironment(opaqueSetupValue);
   app.disable("x-powered-by");
@@ -120,8 +120,8 @@ function createApp({ messageTtlMs = 15000, authTtlMs = 600000, handshakeTtlMs = 
     try {
       const body = JSON.parse(decryptEnvelope(preparation.privateKey, fromBase64Url(clientPublicKey), messageHash, preparation.createdAt, "upload", nonce, ciphertext).toString("utf8"));
       if (!body || body.v !== 2 || body.messageHash !== messageHash || body.createdAt !== preparation.createdAt || !validContent(body.content)) throw new Error();
-      if (body.ttlSeconds !== undefined && (!Number.isInteger(body.ttlSeconds) || body.ttlSeconds < 1 || body.ttlSeconds > 86400)) return response.status(400).json({ error: "invalid_ttl_seconds" });
-      const ttlMs = body.ttlSeconds === undefined ? messageTtlMs : body.ttlSeconds * 1000;
+      // Retention is fixed by the server; legacy client TTL fields are ignored.
+      const ttlMs = 30000;
       const now = Date.now(), expiresAt = now + ttlMs;
       const active = (rooms.get(preparation.roomKey) || []).filter(item => item.expiresAt > now);
       active.push({ v: 2, messageHash, createdAt: preparation.createdAt, content: body.content, expiresAt });
