@@ -5,6 +5,7 @@ const express = require("express");
 const path = require("node:path");
 const { startOnion } = require("./lib/onion");
 const { startWebsiteProxy } = require("./lib/onion-proxy");
+const { createDeltaNetProxy } = require("./lib/deltanet-proxy");
 const { HandleLogin, HandleRegistration, ServerSetup } = require("@47ng/opaque-server");
 
 const PUBLIC_DIRECTORY = path.join(__dirname, "public");
@@ -58,6 +59,7 @@ function createApp({ authTtlMs = 600000, handshakeTtlMs = 30000, opaqueRecordTtl
   const app = express(); const rooms = new Map(); const opaqueRecords = new Map(); const registrationStates = new Map(); const loginStates = new Map(); const sessions = new Map(); const preparations = new Map();
   const opaqueSetup = opaqueSetupFromEnvironment(opaqueSetupValue);
   app.disable("x-powered-by");
+  app.use(createDeltaNetProxy());
   app.use((request, response, next) => {
     response.set({ "Cache-Control": "no-store, max-age=0", "Clear-Site-Data": "\"cache\"", "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'", "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin", "Permissions-Policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY" });
     if (!request.hostname.endsWith(".onion")) response.set("Onion-Location", `${ONION_ORIGIN}${request.originalUrl}`);
